@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: CloudFormation stack for https://runs-on.com (v3.7.0)
+Description: CloudFormation stack for https://runs-on.com (v3.7.1-rc.1)
 # Keep this template free of transforms. AWS::LanguageExtensions resolves
 # parameters into the processed template, so updating with "Use current
 # template" silently ignored every parameter change.
@@ -391,8 +391,8 @@ Mappings:
   App:
     Tags:
       BootstrapTag: v0.1.12
-      AppTag: v3.7.0
-      ImageTag: v3.7.0@sha256:05c8c932f60ea9db2f52c1e6e7368d6334e46a01ae71aa0c3ce300506e490627
+      AppTag: v3.7.1-rc.1
+      ImageTag: v3.7.1-rc.1@sha256:9348bf2519b83193d2b3431477fa3d91be49a392a58a4d1792cadfc706345ac7
   AppSize:
     small:
       Cpu: 256
