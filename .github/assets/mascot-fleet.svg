@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-14 -14 128 128" width="48" height="48">
+  <style>
+    .m-ink * { stroke: #101010; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+    .m-line { fill: none; }
+    .m-thin { stroke-width: 2; }
+    .m-hair { stroke-width: 1.5; }
+    .m-paper { fill: #ffffff; }
+    .m-accent { fill: #f0c868; }
+    .m-dot { fill: #101010; stroke: none; }
+    .m-frame { fill: none; stroke: #7d8590; stroke-width: 2; stroke-dasharray: 5 4; }
+    .m-ghost { fill: none; stroke: #7d8590; stroke-width: 2; }
+    .m-wave { fill: none; stroke: #7d8590; stroke-width: 2; }
+  </style>
+  <rect x="-12" y="-12" width="124" height="124" rx="24" fill="#f6f6f2" stroke="#d0d7de" stroke-width="3" />
+
+  <g class="m-ink">
+    <path d="M4 47 h18 l-3 6 h-12 z" class="m-ghost" />
+    <path d="M13 47 v-9 l6 2.5 l-6 2.5" class="m-ghost" />
+    <path d="M24 38 h14 l-2.5 5 h-9 z" class="m-ghost" />
+    <path d="M31 38 v-7 l5 2 l-5 2" class="m-ghost" />
+    <path d="M2 84 q6 -4 12 0 t12 0 t12 0 t12 0 t12 0 t12 0 t12 0 t12 0" class="m-wave" />
+    <path d="M50 46 V18" class="m-line" />
+    <path d="M50 18 l17 6 l-17 6 z" class="m-accent m-thin" />
+    <rect x="36" y="45" width="24" height="14" rx="3" class="m-paper" />
+    <path d="M16 59 h64 l-9 17 h-46 z" class="m-accent" />
+    <circle cx="40" cy="66" r="2.4" class="m-dot" />
+    <circle cx="55" cy="66" r="2.4" class="m-dot" />
+    <path d="M43 71 q4.5 3.5 9 0" class="m-line m-thin" />
+    <path d="M72 59 L92 28" class="m-line" />
+    <path d="M92 28 V50" class="m-line m-hair" />
+    <rect x="85" y="50" width="14" height="10" rx="2" class="m-paper m-thin" />
+    <path d="M88 55 h8" class="m-line m-hair" />
+  </g>
+</svg>
