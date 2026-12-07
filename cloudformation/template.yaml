@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: CloudFormation stack for https://runs-on.com (v3.7.0)
+Description: CloudFormation stack for https://runs-on.com (v3.7.1-rc.2)
 # Keep this template free of transforms. AWS::LanguageExtensions resolves
 # parameters into the processed template, so updating with "Use current
 # template" silently ignored every parameter change.
@@ -236,7 +236,7 @@ Parameters:
     AllowedValues:
       - "true"
       - "false"
-    Description: "If enabled, create an ECR ephemeral registry that can be used as a type=registry cache backend for Docker BuildKit. The registry will be created with a 10-day lifecycle policy, and runners will automatically be granted push/pull access."
+    Description: "If enabled, create an ECR ephemeral registry that can be used as a type=registry cache backend for Docker BuildKit. Images expire after S3CacheExpirationInDays, and runners will automatically be granted push/pull access."
 
   RunnerCustomTags:
     Type: CommaDelimitedList
@@ -266,7 +266,7 @@ Parameters:
   S3CacheExpirationInDays:
     Type: Number
     Default: 10
-    Description: "Number of days to keep cache entries in the S3 cache bucket."
+    Description: "Number of days to keep cache entries in the S3 cache bucket, and images in the ephemeral registry."
 
   MandatoryExtras:
     Type: String
@@ -321,7 +321,7 @@ Parameters:
     Type: String
     Default: "2/15/30"
     AllowedPattern: "^(false|[0-9]+/[0-9]+/[0-9]+)$"
-    Description: "Enable (`COUNT/WINDOW_MINUTES/RECOVERY_MINUTES`) or disable (`false`) the spot instance circuit breaker. If enabled, the circuit breaker counts spot interruptions per instance family, and stops launching that family on spot during RECOVERY_MINUTES once it had at least COUNT interruptions during the last WINDOW_MINUTES. A job whose families are all paused launches on-demand. For instance 2/15/30 stops launching m7a on spot for 30 minutes after 2 m7a interruptions within 15 minutes, while other families stay on spot."
+    Description: "Enable (`COUNT/WINDOW_MINUTES/RECOVERY_MINUTES`) or disable (`false`) the spot instance circuit breaker. If enabled, the circuit breaker counts spot interruptions per instance family, and stops launching that family on spot during RECOVERY_MINUTES once it had at least COUNT interruptions during the last WINDOW_MINUTES. A job whose families are all paused launches on-demand, unless its runner is `spot=only`. For instance 2/15/30 stops launching m7a on spot for 30 minutes after 2 m7a interruptions within 15 minutes, while other families stay on spot."
 
   MaintenanceMode:
     Type: String
@@ -391,8 +391,8 @@ Mappings:
   App:
     Tags:
       BootstrapTag: v0.1.12
-      AppTag: v3.7.0
-      ImageTag: v3.7.0@sha256:05c8c932f60ea9db2f52c1e6e7368d6334e46a01ae71aa0c3ce300506e490627
+      AppTag: v3.7.1-rc.2
+      ImageTag: v3.7.1-rc.2@sha256:e5bc4b0b88f20de2dd56c70abca97a04cb9eca6fd1a0d41d437e7bcfa87f8d24
   AppSize:
     small:
       Cpu: 256
@@ -404,8 +404,8 @@ Mappings:
       Cpu: 512
       Memory: 1024
     xhigh:
-      Cpu: 512
-      Memory: 1024
+      Cpu: 1024
+      Memory: 2048
   CostReportSchedule:
     # Unused when reports are disabled, but keeps the mapping total for every allowed value.
     "no":
@@ -1628,17 +1628,17 @@ Resources:
         ScanOnPush: false
       ImageTagMutability: MUTABLE
       LifecyclePolicy:
-        LifecyclePolicyText: |
+        LifecyclePolicyText: !Sub |
           {
             "rules": [
               {
                 "rulePriority": 1,
-                "description": "Expire images older than 10 days",
+                "description": "Expire images older than ${S3CacheExpirationInDays} days",
                 "selection": {
                   "tagStatus": "any",
                   "countType": "sinceImagePushed",
                   "countUnit": "days",
-                  "countNumber": 10
+                  "countNumber": ${S3CacheExpirationInDays}
                 },
                 "action": {
                   "type": "expire"
@@ -2956,8 +2956,12 @@ Resources:
                 Action: lambda:InvokeFunction
                 Resource: !GetAtt RunsOnGitHubRunnerCacheRefreshFunction.Arn
 
+  # DependsOn StackConfigMaterializer ensures AWSServiceRoleForECS exists and
+  # has propagated before CreateCluster runs (CloudFormation does not retry the
+  # first-account IAM propagation race, unlike Terraform's aws_ecs_cluster).
   RunsOnWorkerCluster:
     Type: AWS::ECS::Cluster
+    DependsOn: StackConfigMaterializer
     Properties:
       CapacityProviders:
         - FARGATE
@@ -8886,6 +8890,13 @@ Resources:
                 Action:
                   - secretsmanager:PutSecretValue
                 Resource: !Ref RunsOnStackConfigSecret
+              - Effect: Allow
+                Action:
+                  - iam:CreateServiceLinkedRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS"
+                Condition:
+                  StringEquals:
+                    "iam:AWSServiceName": "ecs.amazonaws.com"
       Tags:
         - Key: !Ref CostAllocationTag
           Value: !Ref AWS::StackName
@@ -8913,7 +8924,7 @@ Resources:
           Value: pc:2b9joblhmcbhnqakspwshptlz
       Code:
         ZipFile: |
-          import boto3,json,hashlib
+          import boto3,json,hashlib,time
           import cfnresponse
           from botocore.exceptions import ClientError
 
@@ -8927,6 +8938,13 @@ Resources:
               try:
                   if event["RequestType"]=="Delete":
                       return cfnresponse.send(event,context,cfnresponse.SUCCESS,{},pid)
+                  if event["RequestType"]=="Create":
+                      try:
+                          boto3.client("iam").create_service_linked_role(AWSServiceName="ecs.amazonaws.com")
+                          time.sleep(15)
+                      except ClientError as e:
+                          if error_code(e) not in ("InvalidInput","AccessDenied","AccessDeniedException"):
+                              raise
                   cfg=dict(p["StackConfigBase"])
                   for key in (
                       "LaunchTemplateLinuxDefault",
@@ -9463,9 +9481,12 @@ Resources:
       TaskDefinition: !Ref RunsOnWorkerTaskDefinition
       PropagateTags: SERVICE
       EnableECSManagedTags: true
+      # Keep the old flexd until its replacement is healthy: with 0, every
+      # deploy leaves the webhook and events queues unread for about a minute.
+      # Flex servers can overlap (leader lock, conditional writes).
       DeploymentConfiguration:
         MaximumPercent: 200
-        MinimumHealthyPercent: 0
+        MinimumHealthyPercent: 100
       NetworkConfiguration:
         AwsvpcConfiguration:
           AssignPublicIp: !If [HasPrivateSubnet, DISABLED, ENABLED]
