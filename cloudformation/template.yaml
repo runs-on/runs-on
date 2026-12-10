@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: CloudFormation stack for https://runs-on.com (v3.7.1)
+Description: CloudFormation stack for https://runs-on.com (v3.8.0)
 # Keep this template free of transforms. AWS::LanguageExtensions resolves
 # parameters into the processed template, so updating with "Use current
 # template" silently ignored every parameter change.
@@ -45,6 +45,9 @@ Metadata:
           - RunnerCustomTags
           - RunnerMaxRuntime
           - RunnerConfigAutoExtendsFrom
+          - RepoConfigDefaultBranchOnly
+          - AmiLabelAllowed
+          - AmiLabelOwners
           - EnableWarmPools
           - S3CacheExpirationInDays
           - MandatoryExtras
@@ -255,6 +258,29 @@ Parameters:
     MinLength: 1
     Description: "When set to a repository name (e.g., '.github-private'), forces all repository configurations to extend from that repository, replacing any `_extends` they declare. The config will be read from `<repo-name>/.github/runs-on.yml`. This allows you to provide a base configuration that applies to all repositories, even if they don't have a local runs-on.yml file. Set to '.' to disable auto-extend and use each repository's local extends (if any). Make sure the GitHub App has access to the specified repository."
 
+  RepoConfigDefaultBranchOnly:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: "When true, read .github/runs-on.yml only from the repository default branch on private repositories too, instead of the commit SHA that queued the job."
+
+  AmiLabelAllowed:
+    Type: String
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+    Description: "Whether workflow jobs may select an EC2 AMI directly using the ami= job label. Off by default: an image= name or an images: entry in .github/runs-on.yml can still pick a custom AMI."
+
+  AmiLabelOwners:
+    Type: String
+    Default: "self,135269210855"
+    AllowedPattern: '^$|^\*$|^(self|[0-9]{12})(,(self|[0-9]{12}))*$'
+    ConstraintDescription: 'must be empty, "*", or a comma-separated list of "self" and 12-digit AWS account IDs (e.g. self,135269210855)'
+    Description: 'Comma-separated AWS account IDs allowed to own AMIs selected by the ami= job label. Accepts "self" for this account, 12-digit AWS account IDs, "*" to allow any owner, or empty to use the default "self,135269210855" (this account and official RunsOn AMIs).'
+
   EnableWarmPools:
     Type: String
     Default: "true"
@@ -391,8 +417,8 @@ Mappings:
   App:
     Tags:
       BootstrapTag: v0.1.12
-      AppTag: v3.7.1
-      ImageTag: v3.7.1@sha256:5ea59f216c4762902acd1c6ff2310fa3c4d474e34670f733949aaeafc1b97c7b
+      AppTag: v3.8.0
+      ImageTag: v3.8.0@sha256:d9793430b3782da18f2e5fba7f353f666b363ae1083a0b2a0f501902db2e03ff
   AppSize:
     small:
       Cpu: 256
@@ -447,6 +473,9 @@ Conditions:
   StickyDiskIsolationDisabled: !Equals [!Ref EnableStickyDiskIsolation, "false"]
   WarmPoolsDisabled: !Equals [!Ref EnableWarmPools, "false"]
   RunnerConfigAutoExtendsEnabled: !And [!Not [!Equals [!Ref RunnerConfigAutoExtendsFrom, ""]], !Not [!Equals [!Ref RunnerConfigAutoExtendsFrom, "."]]]
+  RepoConfigDefaultBranchOnly: !Equals [!Ref RepoConfigDefaultBranchOnly, "true"]
+  AmiLabelDisabled: !Equals [!Ref AmiLabelAllowed, "false"]
+  HasAmiLabelOwners: !Not [!Equals [!Ref AmiLabelOwners, ""]]
   OtelExporterConfigured: !Not [!Equals [!Ref OtelExporterEndpoint, ""]]
   OtelExporterHeadersConfigured: !Not [!Equals [!Ref OtelExporterHeaders, ""]]
   IntegrationStepSecurityConfigured: !Not [!Equals [!Ref IntegrationStepSecurityApiKey, ""]]
@@ -1907,16 +1936,22 @@ Resources:
               rem leave a file that skips the fallback or the download at the next boot.
               if not exist "%BOOTSTRAP%" (
                 mkdir C:\runs-on >nul 2>&1
-                where curl.exe >nul 2>&1 && curl.exe -fsSL --retry 3 -o "%BOOTSTRAP%.part" "%BOOTSTRAP_URL%" && move /y "%BOOTSTRAP%.part" "%BOOTSTRAP%" >nul
+                where curl.exe >nul 2>&1 && curl.exe -fsSL --connect-timeout 15 --max-time 60 --retry 5 --retry-delay 2 -o "%BOOTSTRAP%.part" "%BOOTSTRAP_URL%" && move /y "%BOOTSTRAP%.part" "%BOOTSTRAP%" >nul
               )
               rem Windows Server 2016 ships no curl.exe: fall back to PowerShell with TLS 1.2, as the previous user data did.
               if not exist "%BOOTSTRAP%" (
-                powershell.exe -NoProfile -NonInteractive -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '%BOOTSTRAP_URL%' -OutFile '%BOOTSTRAP%.part' -UseBasicParsing" && move /y "%BOOTSTRAP%.part" "%BOOTSTRAP%" >nul
+                powershell.exe -NoProfile -NonInteractive -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -TimeoutSec 60 -Uri '%BOOTSTRAP_URL%' -OutFile '%BOOTSTRAP%.part' -UseBasicParsing" && move /y "%BOOTSTRAP%.part" "%BOOTSTRAP%" >nul
+              )
+              if not exist "%BOOTSTRAP%" (
+                echo Failed to download bootstrap binary from %BOOTSTRAP_URL%
+                set BOOTSTRAP_EXIT=1
+                goto check_bootstrap_exit
               )
               rem Only images that still ship Defender need the exclusion, and only they pay for PowerShell here.
               sc query WinDefend >nul 2>&1 && powershell.exe -NoProfile -NonInteractive -Command "Add-MpPreference -ExclusionProcess '%BOOTSTRAP%' -ErrorAction SilentlyContinue"
               "%BOOTSTRAP%" --exec --post-exec shutdown "${AgentS3Bucket}/agent-windows-%PROCESSOR_ARCHITECTURE%.exe"
               set BOOTSTRAP_EXIT=%ERRORLEVEL%
+              :check_bootstrap_exit
               if not "%BOOTSTRAP_EXIT%"=="0" (
                 echo Bootstrap failed with exit code %BOOTSTRAP_EXIT%. Sleeping 60s for troubleshooting/log shipping...
                 rem timeout.exe exits at once without a console stdin, which a detached EC2Launch script has none of.
@@ -9041,6 +9076,9 @@ Resources:
         RunnerCustomTags: !Join [",", !Ref RunnerCustomTags]
         RunnerMaxRuntime: !Ref RunnerMaxRuntime
         RunnerConfigAutoExtendsFrom: !Ref RunnerConfigAutoExtendsFrom
+        RepoConfigDefaultBranchOnly: !If [RepoConfigDefaultBranchOnly, "true", "false"]
+        AmiLabelDisabled: !If [AmiLabelDisabled, "true", "false"]
+        AmiLabelOwners: !If [HasAmiLabelOwners, !Split [",", !Ref AmiLabelOwners], !Ref AWS::NoValue]
         WarmPoolsDisabled: !If [WarmPoolsDisabled, "true", "false"]
         EbsEncryptionKey: !If [HasEncryptEbs, "alias/aws/ebs", ""]
         AppGithubApiStrategy: !Ref AppGithubApiStrategy
